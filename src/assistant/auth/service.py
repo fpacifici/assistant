@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from assistant.auth.exceptions import (
     AccountNotConfirmedError,
@@ -42,6 +42,10 @@ _ph = PasswordHasher()
 
 ACCESS_TOKEN_MINUTES = 15
 REFRESH_TOKEN_DAYS = 7
+# How long a retired refresh token is still accepted. Covers two tabs
+# refreshing with the same cookie at once: one tab's new token can be used
+# while the other's request, carrying the old token, is still in flight.
+REFRESH_REUSE_GRACE = timedelta(seconds=60)
 _ACCESS_JWT_TYP = "access"
 
 CONFIRMATION_TOKEN_TTL = timedelta(hours=24)
@@ -111,11 +115,13 @@ def _create_refresh_token(
     session: Session,
     user_id: uuid_module.UUID,
     family_id: uuid_module.UUID,
+    parent_id: uuid_module.UUID | None = None,
 ) -> str:
     raw = secrets.token_urlsafe(32)
     rt = RefreshToken(
         user_id=user_id,
         family_id=family_id,
+        parent_id=parent_id,
         token_hash=_hash_token(raw),
         expires_at=datetime.now(UTC) + timedelta(days=REFRESH_TOKEN_DAYS),
     )
@@ -346,7 +352,19 @@ def rotate_refresh_token(
     """Exchange a refresh token for a new access + refresh pair.
 
     Returns (user_id, new_access_token, new_refresh_token).
-    Raises AuthError if the token is invalid or expired.
+
+    The presented token is not deleted: the new token records it as its
+    parent, and the presented token's own parent is retired, since using a
+    token proves the client received it. This makes rotation safe when a
+    response never reaches the client (the old cookie stays usable until
+    its child is used) and when two tabs refresh with the same cookie at
+    once (see REFRESH_REUSE_GRACE).
+
+    A token retired for longer than REFRESH_REUSE_GRACE is a replay: two
+    parties hold tokens of the family, so the whole family is deleted.
+
+    Raises AuthError if the token is unknown, expired or replayed. The
+    caller must commit even then, to persist the deletions.
     """
     token_hash = _hash_token(raw_token)
     rt = session.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
@@ -355,18 +373,40 @@ def rotate_refresh_token(
         raise AuthError("Invalid refresh token")  # noqa: TRY003
 
     now = datetime.now(UTC)
+    retired_at = rt.retired_at
+    if retired_at is not None and now - retired_at.replace(tzinfo=UTC) > (
+        REFRESH_REUSE_GRACE
+    ):
+        session.execute(
+            delete(RefreshToken).where(RefreshToken.family_id == rt.family_id),
+            execution_options={"synchronize_session": "fetch"},
+        )
+        raise AuthError("Refresh token reused")  # noqa: TRY003
+
     if rt.expires_at.replace(tzinfo=UTC) < now:
         session.delete(rt)
+        session.flush()
         raise AuthError("Refresh token expired")  # noqa: TRY003
 
     user_id = rt.user_id
     family_id = rt.family_id
 
-    session.delete(rt)
-    session.flush()
+    if rt.parent_id is not None:
+        session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.id == rt.parent_id)
+            .where(RefreshToken.retired_at.is_(None))
+            .values(retired_at=now)
+        )
+    session.execute(
+        delete(RefreshToken)
+        .where(RefreshToken.user_id == user_id)
+        .where(RefreshToken.expires_at < now),
+        execution_options={"synchronize_session": "fetch"},
+    )
 
     new_access = create_access_token(user_id)
-    new_refresh = _create_refresh_token(session, user_id, family_id)
+    new_refresh = _create_refresh_token(session, user_id, family_id, parent_id=rt.id)
     return user_id, new_access, new_refresh
 
 

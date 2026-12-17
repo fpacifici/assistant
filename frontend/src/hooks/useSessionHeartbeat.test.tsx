@@ -17,7 +17,7 @@ function setVisibility(state: DocumentVisibilityState) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
-  mockRefresh.mockResolvedValue({} as Awaited<ReturnType<typeof refreshSession>>);
+  mockRefresh.mockResolvedValue(undefined);
   visibility = 'visible';
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
 });

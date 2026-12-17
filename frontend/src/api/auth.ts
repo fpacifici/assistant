@@ -1,4 +1,4 @@
-import { apiFetch } from './client';
+import { apiFetch, renewSession } from './client';
 import type { User } from '../types';
 
 export interface RegisterPayload {
@@ -91,7 +91,7 @@ export function switchToPassword(password: string): Promise<User> {
   });
 }
 
-/** Rotate the session cookies, extending the session. */
-export function refreshSession(): Promise<User> {
-  return apiFetch<User>('/auth/refresh', { method: 'POST' });
+/** Rotate the session cookies, extending the session. Rejects if it can't. */
+export async function refreshSession(): Promise<void> {
+  if (!(await renewSession())) throw new Error('Session refresh failed');
 }

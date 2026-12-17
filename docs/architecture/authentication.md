@@ -15,7 +15,17 @@ server rejects the request with 401.
 ### Cookie Mode (Web UI)
 
 For browser-based sessions. The access token and refresh token are
-delivered as `HttpOnly`, `Secure`, `SameSite=Lax` cookies. The frontend
+delivered as `HttpOnly`, `Secure`, `SameSite=Lax` cookies. The access
+cookie lives as long as the JWT and is sent everywhere (`Path=/`); the
+refresh cookie lives 7 days and is sent only to `/auth/*` (`Path=/auth`),
+which includes `/auth/refresh` and `/auth/logout`. Setting or clearing
+the cookies also deletes any refresh cookie left at the former
+`Path=/auth/refresh`.
+
+Every endpoint that sets the cookies commits its transaction first: the
+session dependency would otherwise commit after the response is sent,
+and a failed commit would leave the browser with a refresh token the
+database never stored. The frontend
 communicates with the API through a Vite dev-server proxy in development
 so that cookies are same-origin. In production the API server serves the
 frontend, so cookies remain same-origin.
@@ -30,7 +40,7 @@ integrations for now.
 
 ### Access Token (JWT)
 
-- **Lifetime:** 5 minutes
+- **Lifetime:** 15 minutes (`ACCESS_TOKEN_MINUTES`)
 - **Format:** Signed JWT
 - **Claims:** `sub` (user UUID), `typ` (`"access"`), `exp`, `iat`
 - **Validation:** Stateless — signature, expiry and `typ` check only. No
@@ -43,9 +53,21 @@ integrations for now.
 - **Storage:** Stored in the database with a `family_id` column to
   support rotation and replay detection.
 - **Rotation:** Every use of a refresh token issues a new refresh token
-  and invalidates the old one. If a previously used refresh token is
-  replayed, the entire token family is invalidated (all refresh tokens
-  with the same `family_id` are deleted).
+  whose `parent_id` is the token used. The used token is not deleted: it
+  is *retired* (`retired_at`) only when its child is used in turn, since
+  only then is it certain the client received the child. Until then the
+  old token keeps working, so a refresh whose response never reached the
+  browser (network error, laptop going to sleep) doesn't log it out.
+- **Grace period:** a retired token is still accepted for 60 seconds
+  (`REFRESH_REUSE_GRACE`). Two tabs share the cookie, so one tab can use
+  the new token while the other's request, carrying the old one, is in
+  flight.
+- **Replay detection:** a token retired for longer than the grace period
+  means two parties hold tokens of the family: the entire family is
+  deleted (all refresh tokens with the same `family_id`), and the
+  refresh fails with 401. `/auth/refresh` commits these deletions before
+  answering.
+- **Cleanup:** each rotation deletes the user's expired refresh tokens.
 
 ### Revocation
 
@@ -216,6 +238,8 @@ erDiagram
         user_id UUID FK
         family_id UUID
         token_hash STRING
+        parent_id UUID "nullable, the token this one replaced"
+        retired_at DATETIME "nullable, when its child was first used"
         expires_at DATETIME
         created_at DATETIME
     }
@@ -353,10 +377,24 @@ The frontend uses cookie mode. The Vite dev server proxies API requests
 so that cookies are same-origin in development. In production, the API
 server serves the frontend static files.
 
-The existing `X-User-Id` header in `apiFetch()` is removed. The browser
-sends cookies automatically — no frontend token management needed for
-the web UI.
+The browser sends cookies automatically; JavaScript never sees a token.
+Keeping the session alive is the frontend's job, because the access
+cookie expires after 15 minutes while the refresh cookie lasts 7 days:
 
-The `UserProvider` context is updated to fetch the current user from an
-authenticated endpoint (e.g., `GET /auth/me`) instead of using a
-hardcoded user ID.
+- **Renew on 401** (`authFetch` in `frontend/src/api/client.ts`, used by
+  `apiFetch` and the raw `fetch` callers): a 401 from an endpoint that
+  needs the access token calls `POST /auth/refresh` and retries the
+  request once. Concurrent 401s share one refresh request, since two
+  refreshes with the same cookie would race. This is what keeps a page
+  opened, reloaded, woken from sleep or brought back from a hidden tab
+  signed in. Endpoints whose 401 means something else (login, the Google
+  swap, refresh itself) are excluded.
+- **Session expired:** when the refresh itself returns 401, the client
+  calls the handler `AuthProvider` registers, which sends the browser to
+  `/login`.
+- **Startup:** `AuthProvider` loads `GET /auth/me` (renewing as above). It
+  redirects to `/login` only on a 401; any other failure shows a retry
+  button, so a server restart doesn't sign anyone out.
+- **Heartbeat** (`useSessionHeartbeat`): every 10 minutes while the page
+  is visible, the frontend refreshes ahead of expiry. It only spares
+  requests a 401 and a retry.

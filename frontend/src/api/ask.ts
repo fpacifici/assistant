@@ -4,7 +4,7 @@
  * it is read with `fetch` and parsed here rather than with `EventSource`.
  */
 
-import { ApiError, apiFetch, apiUrl } from './client';
+import { ApiError, apiFetch, authFetch } from './client';
 
 export interface AskStatus {
   enabled: boolean;
@@ -109,9 +109,8 @@ export async function streamAnswer(
   onEvent: (event: AskEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(apiUrl(`/ask/threads/${threadId}/messages`), {
+  const response = await authFetch(`/ask/threads/${threadId}/messages`, {
     method: 'POST',
-    credentials: 'include',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ question }),
     signal,
