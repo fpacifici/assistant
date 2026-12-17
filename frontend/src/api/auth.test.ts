@@ -102,7 +102,9 @@ describe('auth API', () => {
     });
 
     it('throws ApiError with status 401 when unauthenticated', async () => {
-      mockFetch.mockReturnValueOnce(errResponse(401, 'Authentication required'));
+      mockFetch
+        .mockReturnValueOnce(errResponse(401, 'Authentication required'))
+        .mockReturnValueOnce(errResponse(401, 'No refresh token'));
 
       const err = await getMe().catch(e => e);
       expect(err).toBeInstanceOf(ApiError);

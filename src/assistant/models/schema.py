@@ -349,11 +349,19 @@ class Credential(Base):
 
 
 class RefreshToken(Base):
-    """Refresh token with family tracking for rotation and replay detection."""
+    """Refresh token with family tracking for rotation and replay detection.
+
+    Rotating a token keeps its row and links the new one to it through
+    `parent_id`. The row is retired (`retired_at`) once its child is used:
+    only then is it certain the client received the child. See
+    `assistant.auth.service.rotate_refresh_token`.
+    """
 
     __tablename__ = "refresh_tokens"
     __table_args__ = (
         Index("ix_refresh_tokens_token_hash", "token_hash", unique=True),
+        Index("ix_refresh_tokens_user_id", "user_id"),
+        Index("ix_refresh_tokens_family_id", "family_id"),
         {"schema": "assistant"},
     )
 
@@ -372,6 +380,12 @@ class RefreshToken(Base):
         nullable=False,
     )
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    parent_id: Mapped[uuid_module.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    retired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

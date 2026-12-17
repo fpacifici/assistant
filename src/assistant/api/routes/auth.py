@@ -34,6 +34,8 @@ from assistant.auth.exceptions import (
     CredentialSwapError,
 )
 from assistant.auth.service import (
+    ACCESS_TOKEN_MINUTES,
+    REFRESH_TOKEN_DAYS,
     authenticate_user,
     confirm_email,
     issue_tokens,
@@ -86,8 +88,14 @@ if TYPE_CHECKING:
 
 router = APIRouter()
 
-_ACCESS_MAX_AGE = 5 * 60
-_REFRESH_MAX_AGE = 7 * 24 * 60 * 60
+_ACCESS_MAX_AGE = ACCESS_TOKEN_MINUTES * 60
+_REFRESH_MAX_AGE = REFRESH_TOKEN_DAYS * 24 * 60 * 60
+# `/auth` rather than `/auth/refresh`, so that `/auth/logout` receives the
+# refresh token and can delete its family.
+_REFRESH_COOKIE_PATH = "/auth"
+# Where the refresh cookie used to live: deleted whenever auth cookies are
+# set or cleared, so browsers don't keep a stale second copy.
+_LEGACY_REFRESH_COOKIE_PATH = "/auth/refresh"
 
 # Handoff cookies (see google_auth.handoff), each scoped to the only
 # path that consumes it.
@@ -104,8 +112,19 @@ def _user_response(session: Session, user: User) -> UserResponse:
 
 
 def _set_auth_cookies(
-    request: Request, response: Response, access_token: str, refresh_token: str
+    session: Session,
+    request: Request,
+    response: Response,
+    access_token: str,
+    refresh_token: str,
 ) -> None:
+    """Commit the session, then set the access and refresh cookies.
+
+    The session dependency commits only after the response is sent. Were
+    that commit to fail, the browser would hold a refresh token the
+    database never stored, and its next refresh would log it out.
+    """
+    session.commit()
     secure = request.url.scheme == "https"
     response.set_cookie(
         "access_token",
@@ -123,8 +142,9 @@ def _set_auth_cookies(
         samesite="lax",
         secure=secure,
         max_age=_REFRESH_MAX_AGE,
-        path="/auth/refresh",
+        path=_REFRESH_COOKIE_PATH,
     )
+    response.delete_cookie("refresh_token", path=_LEGACY_REFRESH_COOKIE_PATH)
 
 
 def _set_handoff_cookie(  # noqa: PLR0913
@@ -149,7 +169,8 @@ def _set_handoff_cookie(  # noqa: PLR0913
 
 def _clear_auth_cookies(response: Response) -> None:
     response.delete_cookie("access_token", path="/")
-    response.delete_cookie("refresh_token", path="/auth/refresh")
+    response.delete_cookie("refresh_token", path=_REFRESH_COOKIE_PATH)
+    response.delete_cookie("refresh_token", path=_LEGACY_REFRESH_COOKIE_PATH)
 
 
 @router.post("/register", status_code=201, response_model=RegisterResponse)
@@ -187,7 +208,7 @@ def login(
         raise HTTPException(status_code=401, detail="Invalid credentials") from exc
 
     access, refresh = issue_tokens(session, user.uid)
-    _set_auth_cookies(request, response, access, refresh)
+    _set_auth_cookies(session, request, response, access, refresh)
     return _user_response(session, user)
 
 
@@ -217,10 +238,13 @@ def refresh(
     try:
         user_id, new_access, new_refresh = rotate_refresh_token(session, refresh_token)
     except AuthError as exc:
+        # Keep what the failed rotation deleted (an expired token, or the
+        # family of a replayed one): raising rolls the session back.
+        session.commit()
         _clear_auth_cookies(response)
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-    _set_auth_cookies(request, response, new_access, new_refresh)
+    _set_auth_cookies(session, request, response, new_access, new_refresh)
     user = get_user(session, user_id)
     return _user_response(session, user)
 
@@ -333,7 +357,7 @@ def _finish_google_login(
 
     access, refresh = issue_tokens(session, user.uid)
     redirect = _google_redirect(config, "/notebooks")
-    _set_auth_cookies(request, redirect, access, refresh)
+    _set_auth_cookies(session, request, redirect, access, refresh)
     return redirect
 
 
@@ -431,7 +455,7 @@ def google_swap_confirm(
 
     response.delete_cookie(_SWAP_COOKIE, path=_SWAP_COOKIE_PATH)
     access, refresh = issue_tokens(session, user.uid)
-    _set_auth_cookies(request, response, access, refresh)
+    _set_auth_cookies(session, request, response, access, refresh)
     return _user_response(session, user)
 
 
@@ -487,5 +511,5 @@ def switch_to_password(  # noqa: PLR0913
 
     response.delete_cookie(_REAUTH_COOKIE, path=_REAUTH_COOKIE_PATH)
     access, refresh = issue_tokens(session, user.uid)
-    _set_auth_cookies(request, response, access, refresh)
+    _set_auth_cookies(session, request, response, access, refresh)
     return _user_response(session, user)

@@ -12,12 +12,17 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from sqlalchemy import select
 
 from assistant.auth.service import (
+    ACCESS_TOKEN_MINUTES,
+    REFRESH_REUSE_GRACE,
+    _hash_token,
     create_access_token,
     create_email_confirmation,
     hash_password,
     issue_tokens,
+    rotate_refresh_token,
 )
 from assistant.email.exceptions import EmailSendError
 from assistant.google_auth.exceptions import (
@@ -38,6 +43,7 @@ from assistant.models.schema import (
     EmailConfirmation,
     Invite,
     InviteState,
+    RefreshToken,
     User,
     UserStatus,
 )
@@ -527,6 +533,97 @@ def test_refresh_issues_new_tokens(client: TestClient, db_session: Session) -> N
     assert response.status_code == 200
     assert "access_token" in client.cookies
     client.cookies.clear()
+
+
+def _set_cookie_headers(response: httpx.Response, name: str) -> list[str]:
+    return [
+        h for h in response.headers.get_list("set-cookie") if h.startswith(f"{name}=")
+    ]
+
+
+def test_access_cookie_lives_as_long_as_the_jwt(
+    client: TestClient, db_session: Session
+) -> None:
+    user = User(email="maxage@test.com", firstname="M", lastname="A")
+    db_session.add(user)
+    db_session.flush()
+    _access, refresh_raw = issue_tokens(db_session, user.uid)
+    db_session.commit()
+
+    client.cookies.set("refresh_token", refresh_raw)
+    response = client.post("/auth/refresh")
+    client.cookies.clear()
+
+    [access_header] = _set_cookie_headers(response, "access_token")
+    assert f"Max-Age={ACCESS_TOKEN_MINUTES * 60}" in access_header
+
+
+def test_refresh_cookie_moves_to_auth_path(
+    client: TestClient, db_session: Session
+) -> None:
+    user = User(email="path@test.com", firstname="P", lastname="A")
+    db_session.add(user)
+    db_session.flush()
+    _access, refresh_raw = issue_tokens(db_session, user.uid)
+    db_session.commit()
+
+    client.cookies.set("refresh_token", refresh_raw)
+    response = client.post("/auth/refresh")
+    client.cookies.clear()
+
+    headers = _set_cookie_headers(response, "refresh_token")
+    assert any("Path=/auth;" in h or h.endswith("Path=/auth") for h in headers)
+    # The copy at the old path is deleted.
+    assert any("Path=/auth/refresh" in h and "Max-Age=0" in h for h in headers)
+
+
+def test_refresh_replay_revokes_family_and_persists(
+    client: TestClient, db_session: Session
+) -> None:
+    user = User(email="replay@test.com", firstname="R", lastname="P")
+    db_session.add(user)
+    db_session.flush()
+    _access, first = issue_tokens(db_session, user.uid)
+    _uid, _access, second = rotate_refresh_token(db_session, first)
+    rotate_refresh_token(db_session, second)
+    old = db_session.scalar(
+        select(RefreshToken).where(RefreshToken.token_hash == _hash_token(first))
+    )
+    assert old is not None
+    old.retired_at = datetime.now(UTC) - REFRESH_REUSE_GRACE - timedelta(seconds=1)
+    family_id = old.family_id
+    db_session.commit()
+
+    client.cookies.set("refresh_token", first)
+    response = client.post("/auth/refresh")
+    client.cookies.clear()
+
+    assert response.status_code == 401
+    db_session.expire_all()
+    remaining = db_session.scalars(
+        select(RefreshToken).where(RefreshToken.family_id == family_id)
+    ).all()
+    assert remaining == []
+
+
+def test_logout_revokes_refresh_token(client: TestClient, db_session: Session) -> None:
+    _register(client)
+    token = _confirmation_token_for(db_session, "user@example.com")
+    client.post(f"/auth/confirm-email/{token}")
+    client.post(
+        "/auth/login",
+        json={"email": "user@example.com", "password": "secret123"},
+    )
+    refresh_raw = client.cookies.get("refresh_token", path="/auth")
+    assert refresh_raw is not None
+
+    client.post("/auth/logout")
+
+    client.cookies.clear()
+    client.cookies.set("refresh_token", refresh_raw)
+    response = client.post("/auth/refresh")
+    client.cookies.clear()
+    assert response.status_code == 401
 
 
 # --- Google: start ---

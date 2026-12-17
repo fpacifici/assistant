@@ -3,14 +3,15 @@
 import { useEffect } from 'react';
 import { refreshSession } from '../api/auth';
 
-/** Below the backend's 5-minute access-token lifetime. */
-export const HEARTBEAT_INTERVAL_MS = 4 * 60 * 1000;
+/** Below the backend's 15-minute access-token lifetime. */
+export const HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * While `enabled`, refresh the session cookies every `HEARTBEAT_INTERVAL_MS`
  * as long as the page is visible, and right away when a hidden page becomes
- * visible again after a full interval. Failures are ignored: the next beat
- * retries, and an expired session surfaces on the next API call.
+ * visible again after a full interval. This only spares requests a 401 and
+ * a retry: API calls renew an expired access token themselves (see
+ * `authFetch`). Failures are ignored: the next beat retries.
  */
 export function useSessionHeartbeat(enabled: boolean): void {
   useEffect(() => {

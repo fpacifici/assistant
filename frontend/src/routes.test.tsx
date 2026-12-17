@@ -39,6 +39,7 @@ vi.mock('./pages/NoteWindow', () => ({
 }));
 
 import { getMe } from './api/auth';
+import { ApiError } from './api/client';
 const mockGetMe = vi.mocked(getMe);
 
 const USER = {
@@ -75,11 +76,23 @@ it('redirects / to /notebooks', async () => {
 });
 
 it('sends unauthenticated users on protected routes to /login', async () => {
-  mockGetMe.mockRejectedValue(new Error('401'));
+  mockGetMe.mockRejectedValue(new ApiError(401, 'Authentication required'));
   renderWithProviders(null, { routes, initialEntries: ['/notebooks'] });
 
   await waitFor(() => expect(window.location.href).toBe('/login'));
   expect(screen.queryByTestId('layout')).not.toBeInTheDocument();
+});
+
+it('offers a retry instead of logging out when the server is unreachable', async () => {
+  mockGetMe.mockRejectedValueOnce(new ApiError(503, 'Unavailable'));
+  renderWithProviders(null, { routes, initialEntries: ['/notebooks'] });
+
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  expect(window.location.href).toBe('http://localhost/');
+
+  mockGetMe.mockResolvedValue(USER);
+  await userEvent.click(retry);
+  expect(await screen.findByTestId('layout')).toBeInTheDocument();
 });
 
 // --- Reading ---
