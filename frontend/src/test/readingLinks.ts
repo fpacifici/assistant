@@ -17,6 +17,7 @@ export function readingLink(fields: Partial<ReadingLink> = {}): ReadingLink {
     note_notebook_id: null,
     created_at: '2026-11-01T10:00:00Z',
     decided_at: null,
+    tags: [],
     ...fields,
   };
 }

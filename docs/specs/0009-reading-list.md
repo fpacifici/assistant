@@ -49,6 +49,7 @@ to choose one.
 | Category | AI, editable | nullable: Unfiled |
 | Summary | AI | about 35 words, in the document's language; empty when not summarizable or failed |
 | Notes | user | plain text, optional. A scratchpad on the link, never copied anywhere |
+| Tags | user | optional, any number, from the same per-user vocabulary as notes and blog posts |
 | Added | system | creation time |
 | Note | system | the note it was promoted to, if any |
 
@@ -57,8 +58,11 @@ to choose one.
   any state, is refused and points to the existing link.
 - The content of the link is never stored: only the fields above.
 - Links are added from an **Add link** box in the Reading tab, from the API,
-  and from the API client CLI. The user can write their notes as they add
-  it.
+  and from the API client CLI. The user can write their notes and choose
+  tags as they add it, before it is analyzed. A tag name the user doesn't
+  have yet creates the tag.
+- Tags can be added and removed at any time, in every state, also while the
+  link is being analyzed. The AI never sees them and never changes them.
 
 ### Analysis
 
@@ -170,8 +174,8 @@ until AI is enabled and the analysis command runs.
   the count of each category, and opens Manage categories.
 - Adding a link already saved points to that link, in its view.
 - A card shows title, domain, type icon, added date, analysis status,
-  summary, a category picker, the notes field, and the actions valid for
-  its state: Open (the URL in a new tab), Promote, Discard, Restore, Delete,
+  summary, a category picker, the notes field, its tags (in To read,
+  Archive and Promoted alike), and the actions valid for its state: Open (the URL in a new tab), Promote, Discard, Restore, Delete,
   Retry analysis.
 - On mobile the layout follows the [mobile layout spec](0006-mobile-layout.md),
   as Blogs does: the sidebar becomes a category picker, with the same
@@ -186,3 +190,5 @@ until AI is enabled and the analysis command runs.
 - Storing or embedding link content.
 - Summarizing videos (transcripts).
 - Sharing links or categories with other users.
+- Filtering or counting links by tag, and copying a link's tags to the note
+  it is promoted to.

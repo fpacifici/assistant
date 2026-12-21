@@ -25,6 +25,10 @@ what the analysis derived from it.
 | `state`, `decided_at` | The user's decision: `to_read`, `discarded` or `promoted`, and when it was made. |
 | `note_id` | The note a promoted link went to (`SET NULL` when the note is deleted: the link stays promoted). |
 
+`reading_link_tags` links a link to its owner's [tags](notesservice.md), the
+vocabulary notes and blog posts use. Deleting a link or a tag deletes the row,
+not the tag.
+
 Deleting a user cascades to their links.
 
 ## URL identity
@@ -142,6 +146,20 @@ they edited and a category they set (Unfiled included) are kept, so only a
 link the AI filed is filed again, after the user edited category
 descriptions, say. To let the AI file a link again, it would need a "reset"
 the UI doesn't offer.
+
+## Tags
+
+`reading/service.py`, like tags on blog posts. `POST /reading/link` takes
+`tags`, at most 20 names, found or created by
+`notes.tags.find_or_create_tag` in the same transaction. The names are
+checked before anything is written, so a bad one adds nothing, and `"AI"` and
+`" ai "` are one tag. After that, `POST /reading/link/{id}/tag` (`tag_id` or
+`name`) and `DELETE /reading/link/{id}/tag/{tag_id}` tag and untag. Both are
+idempotent and work in every state and analysis status. Every link response
+has `tags`, by name. A list loads them for the whole page in one query
+(`tags_for_links`).
+
+The model never sees tags, and the analysis never changes them.
 
 ## Promotion
 

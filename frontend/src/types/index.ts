@@ -236,6 +236,8 @@ export interface ReadingLink {
   note_notebook_id: string | null;
   created_at: string;
   decided_at: string | null;
+  /** The user's tags on the link, by name. */
+  tags: Tag[];
 }
 
 export interface LinkPage {

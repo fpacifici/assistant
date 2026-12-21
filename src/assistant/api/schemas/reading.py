@@ -6,13 +6,15 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from assistant.api.schemas.tags import TagResponse
 from assistant.models.schema import (
     ReadingAnalysisStatus,
     ReadingLinkState,
     ReadingLinkType,
 )
+from assistant.notes.tags import MAX_TAG_NAME_LENGTH
 from assistant.reading.service import (
     MAX_TITLE_LENGTH,
     MAX_URL_LENGTH,
@@ -27,13 +29,24 @@ LinkUrl = Annotated[
 ]
 LinkTitle = Annotated[str, StringConstraints(max_length=MAX_TITLE_LENGTH)]
 LinkNotes = Annotated[str, StringConstraints(max_length=10_000)]
+TagName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_TAG_NAME_LENGTH
+    ),
+]
+MAX_LINK_TAGS = 20
 
 
 class LinkCreate(BaseModel):
-    """A link to save, with the user's notes on it (blank is none)."""
+    """A link to save, with the user's notes on it (blank is none).
+
+    `tags` are names of the user's tags, created when missing.
+    """
 
     url: LinkUrl
     user_notes: LinkNotes | None = None
+    tags: list[TagName] = Field(default_factory=list, max_length=MAX_LINK_TAGS)
 
 
 class LinkUpdate(BaseModel):
@@ -71,6 +84,7 @@ class LinkResponse(BaseModel):
     note_notebook_id: uuid.UUID | None = None
     created_at: datetime
     decided_at: datetime | None
+    tags: list[TagResponse] = []
 
 
 class LinkListResponse(BaseModel):

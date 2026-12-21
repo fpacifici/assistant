@@ -697,3 +697,141 @@ def test_no_suggestions_without_editable_notes(
     response = ai_client.get(f"/reading/link/{link.id}/suggestions", headers=auth_headers)
     assert response.json() == []
     searcher.search.assert_not_called()
+
+
+# --- Tags ---
+
+
+def _tag_names(link: dict) -> list[str]:
+    return [tag["name"] for tag in link["tags"]]
+
+
+def test_add_link_with_tags(client: TestClient, auth_headers: Headers) -> None:
+    response = client.post(
+        "/reading/link",
+        json={"url": URL, "tags": ["Databases", " ai "]},
+        headers=auth_headers,
+    )
+    assert response.status_code == 201, response.text
+    assert _tag_names(response.json()) == ["ai", "Databases"]
+    vocabulary = client.get("/tag", headers=auth_headers).json()
+    assert sorted(tag["name"] for tag in vocabulary) == ["Databases", "ai"]
+
+
+def test_a_link_added_without_tags_has_none(
+    client: TestClient, auth_headers: Headers
+) -> None:
+    assert _add(client, auth_headers)["tags"] == []
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 65])
+def test_add_link_refuses_an_invalid_tag(
+    client: TestClient, auth_headers: Headers, name: str
+) -> None:
+    response = client.post(
+        "/reading/link", json={"url": URL, "tags": [name]}, headers=auth_headers
+    )
+    assert response.status_code == 422
+
+
+def test_add_link_limits_the_number_of_tags(
+    client: TestClient, auth_headers: Headers
+) -> None:
+    tags = [f"t{i}" for i in range(21)]
+    response = client.post(
+        "/reading/link", json={"url": URL, "tags": tags}, headers=auth_headers
+    )
+    assert response.status_code == 422
+
+
+def test_tag_and_untag_a_link(client: TestClient, auth_headers: Headers) -> None:
+    link = _add(client, auth_headers)
+    url = f"/reading/link/{link['id']}"
+    tags = client.post(f"{url}/tag", json={"name": "AI"}, headers=auth_headers)
+    assert tags.status_code == 200, tags.text
+    [tag] = tags.json()
+    assert tag["name"] == "AI"
+    again = client.post(f"{url}/tag", json={"tag_id": tag["id"]}, headers=auth_headers)
+    assert again.json() == [tag]
+    assert client.get(url, headers=auth_headers).json()["tags"] == [tag]
+
+    removed = client.delete(f"{url}/tag/{tag['id']}", headers=auth_headers)
+    assert removed.status_code == 204
+    assert client.get(url, headers=auth_headers).json()["tags"] == []
+
+
+def test_tag_needs_an_id_or_a_name(client: TestClient, auth_headers: Headers) -> None:
+    link = _add(client, auth_headers)
+    response = client.post(
+        f"/reading/link/{link['id']}/tag", json={}, headers=auth_headers
+    )
+    assert response.status_code == 422
+
+
+def test_tags_are_in_every_link_response(
+    client: TestClient, auth_headers: Headers, db_session: Session, test_user: User
+) -> None:
+    link = client.post(
+        "/reading/link", json={"url": URL, "tags": ["AI"]}, headers=auth_headers
+    ).json()
+    url = f"/reading/link/{link['id']}"
+    responses = [
+        client.patch(url, json={"title": "T"}, headers=auth_headers).json(),
+        client.post(f"{url}/retry", headers=auth_headers).json(),
+        client.post(f"{url}/discard", headers=auth_headers).json(),
+    ]
+    listed = client.get(
+        "/reading/link", params={"state": "discarded"}, headers=auth_headers
+    ).json()["links"]
+    responses.append(listed[0])
+    responses.append(client.post(f"{url}/restore", headers=auth_headers).json())
+    notebook = create_notebook(db_session, "Reading", test_user)
+    db_session.commit()
+    promoted = client.post(
+        f"{url}/promote",
+        json={"notebook_id": str(notebook.id), "title": "From a link"},
+        headers=auth_headers,
+    )
+    assert promoted.status_code == 200, promoted.text
+    responses.append(promoted.json()["link"])
+    listed = client.get(
+        "/reading/link", params={"state": "promoted"}, headers=auth_headers
+    ).json()["links"]
+    responses.append(listed[0])
+    assert all(_tag_names(r) == ["AI"] for r in responses)
+
+
+def test_another_users_link_cannot_be_tagged(
+    client: TestClient,
+    auth_headers: Headers,
+    other_auth_headers: Headers,
+    db_session: Session,
+) -> None:
+    link = client.post(
+        "/reading/link", json={"url": URL, "tags": ["AI"]}, headers=auth_headers
+    ).json()
+    db_session.commit()
+    url = f"/reading/link/{link['id']}"
+    tag_id = link["tags"][0]["id"]
+    added = client.post(f"{url}/tag", json={"name": "x"}, headers=other_auth_headers)
+    assert added.status_code == 404
+    removed = client.delete(f"{url}/tag/{tag_id}", headers=other_auth_headers)
+    assert removed.status_code == 404
+
+
+def test_another_users_tag_cannot_be_applied(
+    client: TestClient,
+    auth_headers: Headers,
+    other_auth_headers: Headers,
+    db_session: Session,
+) -> None:
+    link = _add(client, auth_headers)
+    theirs = client.post("/tag", json={"name": "Theirs"}, headers=other_auth_headers)
+    assert theirs.status_code in (200, 201), theirs.text
+    db_session.commit()
+    response = client.post(
+        f"/reading/link/{link['id']}/tag",
+        json={"tag_id": theirs.json()["id"]},
+        headers=auth_headers,
+    )
+    assert response.status_code == 404
