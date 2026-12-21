@@ -257,7 +257,7 @@ def _bearer_headers(user_id: str) -> dict[str, str]:
 def cmd_add_link(args: argparse.Namespace) -> None:
     response = httpx.post(
         f"{args.base_url}/reading/link",
-        json={"url": args.url, "user_notes": args.notes},
+        json={"url": args.url, "user_notes": args.notes, "tags": args.tag},
         headers=_bearer_headers(args.user_id),
         timeout=_TIMEOUT,
     )
@@ -389,6 +389,12 @@ def _register_reading_commands(
     p.add_argument("--url", required=True)
     p.add_argument("--user-id", required=True)
     p.add_argument("--notes", help="Your notes on the link")
+    p.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        help="A tag, created if you don't have it (repeatable)",
+    )
     p.set_defaults(func=cmd_add_link)
 
     p = subparsers.add_parser("list-links", help="List reading links of one state")

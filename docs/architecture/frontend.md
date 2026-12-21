@@ -264,11 +264,14 @@ Blogs, gated on `useAskEnabled()` like Blogs in the `Sections` nav, the mobile
   without a change. When a pending link is done it invalidates every
   `['reading']` query, since the link may move section.
 - **`LinkCard`**: title (opens the URL in a new tab, editable), domain, type,
-  added date, status, summary, category picker, notes (saved on blur), and the
-  actions of its state. Any change invalidates `['reading']`: no optimistic
+  added date, status, summary, category picker, notes (saved on blur),
+  `TagChips` (in every state and analysis status), and the actions of its
+  state. Tag errors show next to the chips. Any change invalidates `['reading']`: no optimistic
   updates. URLs go through `isSafeLink`; everything else is text.
-- **`AddLinkBox`** (To read only): the URL and optional notes, sent together
-  and both cleared once saved. On a duplicate (409) it loads the existing
+- **`AddLinkBox`** (To read only): the URL, optional notes and `TagChips`,
+  sent together and all cleared once saved. Tags are kept locally and sent by
+  name: a tag created there shows with `new:<name>` as its id until the link
+  is saved. On a duplicate (409) it loads the existing
   link from the `link_id` in `ApiError.body` and links to it
   (`linkLocation`: its view and category, `#link-<id>`); the card that matches
   the hash scrolls into view and is outlined. A bad URL (422) shows the

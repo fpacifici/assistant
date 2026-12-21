@@ -121,7 +121,7 @@ describe('adding a link', () => {
     const calls = vi.mocked(fetchLinkCounts).mock.calls.length;
     await user.type(screen.getByLabelText('Link to add'), 'https://new.example.com/a');
     await user.click(screen.getByRole('button', { name: 'Add link' }));
-    await waitFor(() => expect(addLink).toHaveBeenCalledWith('https://new.example.com/a', ''));
+    await waitFor(() => expect(addLink).toHaveBeenCalledWith('https://new.example.com/a', '', []));
     await waitFor(() => expect(vi.mocked(fetchLinkCounts).mock.calls.length).toBeGreaterThan(calls));
     expect(screen.getByLabelText('Link to add')).toHaveValue('');
   });
@@ -134,7 +134,7 @@ describe('adding a link', () => {
     await user.type(screen.getByLabelText('Notes on the link'), 'Read section 3');
     await user.click(screen.getByRole('button', { name: 'Add link' }));
     await waitFor(() =>
-      expect(addLink).toHaveBeenCalledWith('https://new.example.com/a', 'Read section 3'),
+      expect(addLink).toHaveBeenCalledWith('https://new.example.com/a', 'Read section 3', []),
     );
     await waitFor(() => expect(screen.getByLabelText('Notes on the link')).toHaveValue(''));
   });

@@ -9,6 +9,7 @@ import { renderWithProviders } from '../../test/renderWithProviders';
 import type { Category, ReadingLink } from '../../types';
 
 vi.mock('../../api/ask', () => ({ fetchAskStatus: vi.fn() }));
+vi.mock('../../api/tags', () => ({ fetchTags: vi.fn() }));
 
 vi.mock('../../api/reading', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/reading')>()),
@@ -17,10 +18,21 @@ vi.mock('../../api/reading', async (importOriginal) => ({
   restoreLink: vi.fn(),
   retryLink: vi.fn(),
   deleteLink: vi.fn(),
+  addLinkTag: vi.fn(),
+  removeLinkTag: vi.fn(),
 }));
 
 import { fetchAskStatus } from '../../api/ask';
-import { deleteLink, discardLink, restoreLink, retryLink, updateLink } from '../../api/reading';
+import { fetchTags } from '../../api/tags';
+import {
+  addLinkTag,
+  deleteLink,
+  discardLink,
+  removeLinkTag,
+  restoreLink,
+  retryLink,
+  updateLink,
+} from '../../api/reading';
 
 const CATEGORIES: Category[] = [
   { id: 'c1', name: 'Tech', description: 'Databases', created_at: '2026-10-01T00:00:00Z' },
@@ -45,6 +57,9 @@ beforeEach(() => {
   vi.mocked(restoreLink).mockResolvedValue(readingLink());
   vi.mocked(retryLink).mockResolvedValue(readingLink({ analysis_status: 'pending' }));
   vi.mocked(deleteLink).mockResolvedValue(undefined);
+  vi.mocked(fetchTags).mockResolvedValue([{ id: 't1', name: 'Databases' }]);
+  vi.mocked(addLinkTag).mockResolvedValue([{ id: 't1', name: 'Databases' }]);
+  vi.mocked(removeLinkTag).mockResolvedValue(undefined);
 });
 
 // --- Content ---
@@ -219,6 +234,52 @@ describe('actions', () => {
 });
 
 // --- Helpers ---
+
+// --- Tags ---
+
+describe('tags', () => {
+  it.each(['to_read', 'discarded', 'promoted'] as const)('shows the tags of a link %s', (state) => {
+    render(readingLink({ state, tags: [{ id: 't1', name: 'Databases' }] }));
+    const chips = screen.getByRole('list', { name: 'Tags' });
+    expect(within(chips).getByText('Databases')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Add tag' })).toBeInTheDocument();
+  });
+
+  it('can be tagged while it is analyzed', () => {
+    render(readingLink({ analysis_status: 'pending' }));
+    expect(screen.getByRole('combobox', { name: 'Add tag' })).toBeEnabled();
+  });
+
+  it('adds an existing tag', async () => {
+    const user = userEvent.setup();
+    render(readingLink());
+    await user.click(screen.getByRole('combobox', { name: 'Add tag' }));
+    await user.click(await screen.findByRole('option', { name: 'Databases' }));
+    await waitFor(() => expect(addLinkTag).toHaveBeenCalledWith('l1', { tagId: 't1' }));
+  });
+
+  it('creates a tag by name', async () => {
+    const user = userEvent.setup();
+    render(readingLink());
+    await user.type(screen.getByRole('combobox', { name: 'Add tag' }), 'Papers{Enter}');
+    await waitFor(() => expect(addLinkTag).toHaveBeenCalledWith('l1', { name: 'Papers' }));
+  });
+
+  it('removes a tag', async () => {
+    const user = userEvent.setup();
+    render(readingLink({ tags: [{ id: 't1', name: 'Databases' }] }));
+    await user.click(screen.getByRole('button', { name: 'Remove tag Databases' }));
+    await waitFor(() => expect(removeLinkTag).toHaveBeenCalledWith('l1', 't1'));
+  });
+
+  it('shows why tagging failed next to the tags', async () => {
+    vi.mocked(addLinkTag).mockRejectedValue(new Error('Tag name must not be empty'));
+    const user = userEvent.setup();
+    render(readingLink());
+    await user.type(screen.getByRole('combobox', { name: 'Add tag' }), 'x{Enter}');
+    expect(await screen.findByText('Tag name must not be empty')).toHaveClass('tag-error');
+  });
+});
 
 describe('helpers', () => {
   it('formats markdown and escapes brackets in the title', () => {

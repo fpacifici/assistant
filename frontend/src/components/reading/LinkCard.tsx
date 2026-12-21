@@ -1,7 +1,7 @@
 /**
  * One reading link: title (opens the URL in a new tab), domain, type, added
- * date, analysis status, summary, a category picker, the user's notes, and
- * the actions valid for its state. Everything that came from the page or the
+ * date, analysis status, summary, a category picker, the user's notes, tag
+ * chips (in every state), and the actions valid for its state. Everything that came from the page or the
  * model is rendered as text.
  */
 
@@ -9,9 +9,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  addLinkTag,
   deleteLink,
   discardLink,
   READING_KEY,
+  removeLinkTag,
   restoreLink,
   retryLink,
   updateLink,
@@ -21,6 +23,8 @@ import { linkDomain, linkTitle } from '../../lib/readingLinks';
 import { isSafeLink } from '../../lib/safeLink';
 import type { Category, LinkType, ReadingLink } from '../../types';
 import ConfirmDialog from '../ConfirmDialog';
+import TagChips from '../TagChips';
+import type { TagChoice } from '../TagChips';
 import { useAskEnabled } from '../../hooks/useAskEnabled';
 
 const TYPE_LABELS: Record<LinkType, { icon: string; label: string }> = {
@@ -186,6 +190,27 @@ export default function LinkCard({ link, categories, onPromote }: LinkCardProps)
   const retry = useMutation({ mutationFn: () => retryLink(link.id), ...handlers });
   const remove = useMutation({ mutationFn: () => deleteLink(link.id), ...handlers });
 
+  // Tag errors show next to the chips, not with the card's actions.
+  const [tagError, setTagError] = useState<string | null>(null);
+  const tagFailed = (err: Error) => setTagError(err.message);
+  const addTag = useMutation({
+    mutationFn: (tag: TagChoice) => addLinkTag(link.id, tag),
+    onSuccess: (_, tag) => {
+      setTagError(null);
+      if ('name' in tag) void queryClient.invalidateQueries({ queryKey: ['tags'] });
+      return queryClient.invalidateQueries({ queryKey: [...READING_KEY] });
+    },
+    onError: tagFailed,
+  });
+  const removeTag = useMutation({
+    mutationFn: (tagId: string) => removeLinkTag(link.id, tagId),
+    onSuccess: () => {
+      setTagError(null);
+      return queryClient.invalidateQueries({ queryKey: [...READING_KEY] });
+    },
+    onError: tagFailed,
+  });
+
   const type = link.link_type ? TYPE_LABELS[link.link_type] : null;
   const busy =
     update.isPending ||
@@ -234,6 +259,14 @@ export default function LinkCard({ link, categories, onPromote }: LinkCardProps)
           </select>
         </label>
         <Notes link={link} onSave={(notes) => update.mutate({ user_notes: notes })} />
+      </div>
+      <div className="link-tags">
+        <TagChips
+          tags={link.tags}
+          onAdd={(tag) => addTag.mutate(tag)}
+          onRemove={(tagId) => removeTag.mutate(tagId)}
+          error={tagError}
+        />
       </div>
       {error && <p className="auth-error">{error}</p>}
       <div className="post-actions link-actions">

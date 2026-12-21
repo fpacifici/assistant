@@ -6,6 +6,7 @@ import type {
   NoteSuggestion,
   PromoteResult,
   ReadingLink,
+  Tag,
 } from '../types';
 
 /** Query key prefix of everything in the Reading tab. */
@@ -17,13 +18,32 @@ export const LINK_PAGE_SIZE = 20;
 /** Narrows a list to one category, or to Unfiled. */
 export type LinkFilter = { categoryId: string } | { unfiled: true } | Record<string, never>;
 
-/** Save a link. A URL already saved is a 409 whose `body.link_id` is the existing link. */
-/** Save a link, with the user's notes on it (blank is none). */
-export function addLink(url: string, userNotes = ''): Promise<ReadingLink> {
+/**
+ * Save a link, with the user's notes on it (blank is none) and tags by name
+ * (created when the user has none of that name). A URL already saved is a 409
+ * whose `body.link_id` is the existing link.
+ */
+export function addLink(url: string, userNotes = '', tagNames: string[] = []): Promise<ReadingLink> {
   return apiFetch<ReadingLink>('/reading/link', {
     method: 'POST',
-    body: JSON.stringify({ url, user_notes: userNotes.trim() || null }),
+    body: JSON.stringify({ url, user_notes: userNotes.trim() || null, tags: tagNames }),
   });
+}
+
+/** Tag a link by id, or by name (creating the tag). Returns the link's tags. */
+export function addLinkTag(
+  linkId: string,
+  tag: { tagId: string } | { name: string },
+): Promise<Tag[]> {
+  const body = 'tagId' in tag ? { tag_id: tag.tagId } : { name: tag.name };
+  return apiFetch<Tag[]>(`/reading/link/${linkId}/tag`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function removeLinkTag(linkId: string, tagId: string): Promise<void> {
+  return apiFetch<void>(`/reading/link/${linkId}/tag/${tagId}`, { method: 'DELETE' });
 }
 
 export function fetchLink(id: string): Promise<ReadingLink> {

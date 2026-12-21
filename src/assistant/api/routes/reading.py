@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, cast
+from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import APIRouter, Depends, Query, Request
 
@@ -18,33 +18,46 @@ from assistant.api.schemas.reading import (
     PromoteRequest,
     PromoteResponse,
 )
+from assistant.api.schemas.tags import NoteTagAdd, TagResponse
 from assistant.chat.exceptions import AIDisabledError
-from assistant.models.schema import ReadingLink, ReadingLinkState
+from assistant.models.schema import ReadingLink, ReadingLinkState, Tag
 from assistant.reading.service import (
     LinkChanges,
     LinkFilters,
     add_link,
+    add_tag_to_link,
     delete_link,
     discard_link,
     get_link,
     link_counts,
     list_links,
     promote_link,
+    remove_tag_from_link,
     restore_link,
     retry_analysis,
     suggest_notes,
+    tags_for_links,
     update_link,
 )
 from assistant.vectors.search import NoteSearcher
 
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
 router = APIRouter()
 
 
-def _link_response(link: ReadingLink) -> LinkResponse:
+def _link_response(link: ReadingLink, tags: list[Tag]) -> LinkResponse:
     response = LinkResponse.model_validate(link)
     if link.note is not None:
         response.note_notebook_id = link.note.notebook_id
+    response.tags = [TagResponse.model_validate(tag) for tag in tags]
     return response
+
+
+def _one_link_response(session: Session, link: ReadingLink) -> LinkResponse:
+    """The response for a single link, loading its tags."""
+    return _link_response(link, tags_for_links(session, [link.id]).get(link.id, []))
 
 
 def get_note_searcher(request: Request) -> NoteSearcher:
@@ -66,7 +79,10 @@ def add_link_endpoint(
 
     409 with the existing link's `link_id` if the URL is already saved.
     """
-    return _link_response(add_link(session, user, body.url, user_notes=body.user_notes))
+    link = add_link(
+        session, user, body.url, user_notes=body.user_notes, tag_names=body.tags
+    )
+    return _one_link_response(session, link)
 
 
 @router.get("/link", response_model=LinkListResponse)
@@ -89,7 +105,7 @@ def list_links_endpoint(  # noqa: PLR0913
         limit=limit,
     )
     return LinkListResponse(
-        links=[_link_response(link) for link in page.links],
+        links=[_link_response(link, page.tags.get(link.id, [])) for link in page.links],
         next_cursor=page.next_cursor,
     )
 
@@ -113,7 +129,7 @@ def get_link_endpoint(
     link_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> LinkResponse:
     """One of the caller's links, in any state."""
-    return _link_response(get_link(session, user, link_id))
+    return _one_link_response(session, get_link(session, user, link_id))
 
 
 @router.patch("/link/{link_id}", response_model=LinkResponse)
@@ -125,7 +141,7 @@ def update_link_endpoint(
 ) -> LinkResponse:
     """Edit the title, category or notes. What the user sets wins over the analysis."""
     changes = cast("LinkChanges", body.model_dump(exclude_unset=True))
-    return _link_response(update_link(session, user, link_id, changes))
+    return _one_link_response(session, update_link(session, user, link_id, changes))
 
 
 @router.post("/link/{link_id}/discard", response_model=LinkResponse)
@@ -133,7 +149,7 @@ def discard_link_endpoint(
     link_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> LinkResponse:
     """Move a link to the Archive. 409 unless it is to read."""
-    return _link_response(discard_link(session, user, link_id))
+    return _one_link_response(session, discard_link(session, user, link_id))
 
 
 @router.post("/link/{link_id}/restore", response_model=LinkResponse)
@@ -141,7 +157,7 @@ def restore_link_endpoint(
     link_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> LinkResponse:
     """Move a discarded link back to read. 409 unless it is discarded."""
-    return _link_response(restore_link(session, user, link_id))
+    return _one_link_response(session, restore_link(session, user, link_id))
 
 
 @router.post("/link/{link_id}/retry", response_model=LinkResponse)
@@ -149,7 +165,7 @@ def retry_link_endpoint(
     link_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> LinkResponse:
     """Analyze a link again. A title or category the user set is kept."""
-    return _link_response(retry_analysis(session, user, link_id))
+    return _one_link_response(session, retry_analysis(session, user, link_id))
 
 
 @router.get("/link/{link_id}/suggestions", response_model=list[NoteSuggestionResponse])
@@ -178,7 +194,9 @@ def promote_endpoint(
     """
     link, note = promote_link(session, user, link_id, body.target())
     return PromoteResponse(
-        link=_link_response(link), note_id=note.id, notebook_id=note.notebook_id
+        link=_one_link_response(session, link),
+        note_id=note.id,
+        notebook_id=note.notebook_id,
     )
 
 
@@ -188,3 +206,30 @@ def delete_link_endpoint(
 ) -> None:
     """Delete a discarded or promoted link. 409 while it is to read."""
     delete_link(session, user, link_id)
+
+
+@router.post("/link/{link_id}/tag", response_model=list[TagResponse])
+def add_link_tag_endpoint(
+    link_id: uuid.UUID,
+    body: NoteTagAdd,
+    session: SessionDep,
+    user: CurrentUser,
+) -> list[TagResponse]:
+    """Tag a link, in any state, by id or by name (creating the tag if needed).
+
+    Returns the link's tags after the change.
+    """
+    add_tag_to_link(session, user, link_id, tag_id=body.tag_id, name=body.name)
+    tags = tags_for_links(session, [link_id]).get(link_id, [])
+    return [TagResponse.model_validate(tag) for tag in tags]
+
+
+@router.delete("/link/{link_id}/tag/{tag_id}", status_code=204)
+def remove_link_tag_endpoint(
+    link_id: uuid.UUID,
+    tag_id: uuid.UUID,
+    session: SessionDep,
+    user: CurrentUser,
+) -> None:
+    """Remove a tag from a link. The tag stays in the user's vocabulary."""
+    remove_tag_from_link(session, user, link_id, tag_id)

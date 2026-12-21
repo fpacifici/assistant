@@ -31,6 +31,7 @@ from assistant.reading.analysis import (
     error_message,
 )
 from assistant.reading.extraction import MAX_TEXT_CHARS, ExtractedLink, ExtractionError
+from assistant.reading.service import add_tag_to_link, tags_for_links
 from assistant.web.fetch import FetchError
 
 if TYPE_CHECKING:
@@ -511,3 +512,18 @@ def test_a_model_failure_counts_as_an_attempt(
     assert link.attempts == 1
     assert link.last_error == "Could not analyze (RuntimeError)"
     assert link.analysis_status == ReadingAnalysisStatus.PENDING.value
+
+
+def test_the_analysis_leaves_tags_alone(
+    db_session_factory: Callable[[], AbstractContextManager[Session]],
+    db_session: Session,
+    link: ReadingLink,
+    owner: User,
+) -> None:
+    tag = add_tag_to_link(db_session, owner, link.id, name="Mine")
+    db_session.commit()
+    extract = FakeExtract(ExtractedLink(ReadingLinkType.WEB, title="Page", text=TEXT))
+    processor, structured = _processor(db_session_factory, extract)
+    assert processor.process(link.id) is Outcome.DONE
+    assert tags_for_links(db_session, [link.id]) == {link.id: [tag]}
+    assert "Mine" not in _prompts(structured)[0]

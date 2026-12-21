@@ -16,7 +16,8 @@ import base64
 import binascii
 import hashlib
 import uuid
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
@@ -32,9 +33,12 @@ from assistant.models.schema import (
     ReadingAnalysisStatus,
     ReadingLink,
     ReadingLinkState,
+    ReadingLinkTag,
+    Tag,
 )
 from assistant.notes.permissions import editable_scope, require_note_access
 from assistant.notes.service import create_note
+from assistant.notes.tags import find_or_create_tag, get_tag, normalize_tag_name
 from assistant.reading.exceptions import (
     DuplicateLinkError,
     InvalidLinkQueryError,
@@ -47,7 +51,7 @@ from assistant.text import blank_to_none
 from assistant.web.urls import canonical_path, is_http_url, strip_tracking
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from sqlalchemy import ColumnElement, Select, UnaryExpression
     from sqlalchemy.orm import InstrumentedAttribute, Session
@@ -86,6 +90,8 @@ class LinkPage:
 
     links: list[ReadingLink]
     next_cursor: str | None
+    # The owner's tags on each link of the page, by name. Untagged links are absent.
+    tags: dict[uuid.UUID, list[Tag]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,16 +182,27 @@ def get_link(
 
 
 def add_link(
-    session: Session, owner: User, url: str, *, user_notes: str | None = None
+    session: Session,
+    owner: User,
+    url: str,
+    *,
+    user_notes: str | None = None,
+    tag_names: Sequence[str] = (),
 ) -> ReadingLink:
     """Save a URL as a link to read. It is analyzed once the transaction commits.
 
-    `user_notes` are the user's notes on the link; blank is none.
+    `user_notes` are the user's notes on the link; blank is none. `tag_names`
+    tag it with `owner`'s tags of those names, created when missing.
 
     Raises:
         InvalidLinkUrlError: If it is not an absolute http(s) URL.
+        InvalidTagNameError: If a tag name is invalid. Nothing is added.
         DuplicateLinkError: If `owner` already has it, in any state.
     """
+    # Validate the names before writing anything; "AI" and " ai " are one tag.
+    names: dict[str, str] = {}
+    for name in tag_names:
+        names.setdefault(normalize_tag_name(name)[1], name)
     normalized = normalize_url(url)
     key = url_key(normalized)
     existing = session.scalar(
@@ -202,6 +219,10 @@ def add_link(
         user_notes=blank_to_none(user_notes),
     )
     session.add(link)
+    session.flush()
+    for name in names.values():
+        tag, _ = find_or_create_tag(session, owner, name)
+        _link_tag(session, link.id, tag.id)
     session.flush()
     queue_for_analysis(session, link.id)
     return link
@@ -343,6 +364,7 @@ def list_links(  # noqa: PLR0913
     return LinkPage(
         links=links,
         next_cursor=order.encode(links[-1]) if len(rows) > limit else None,
+        tags=tags_for_links(session, [link.id for link in links]),
     )
 
 
@@ -456,6 +478,86 @@ def delete_link(session: Session, owner: User, link_id: uuid.UUID) -> None:
     _require_state(link, _DELETABLE, "deleted")
     session.delete(link)
     session.flush()
+
+
+# --- Tags ---
+
+
+def tags_for_links(
+    session: Session, link_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[Tag]]:
+    """Return the tags on each link, by name. Links with none are absent.
+
+    Does not check ownership: callers pass links they loaded for their owner.
+    """
+    if not link_ids:
+        return {}
+    stmt = (
+        select(ReadingLinkTag.link_id, Tag)
+        .join(Tag, Tag.id == ReadingLinkTag.tag_id)
+        .where(ReadingLinkTag.link_id.in_(link_ids))
+        .order_by(Tag.normalized_name)
+    )
+    result: dict[uuid.UUID, list[Tag]] = defaultdict(list)
+    for link_id, tag in session.execute(stmt).tuples():
+        result[link_id].append(tag)
+    return dict(result)
+
+
+def _link_tag(session: Session, link_id: uuid.UUID, tag_id: uuid.UUID) -> None:
+    """Tag a link; a no-op when it already has the tag."""
+    if session.get(ReadingLinkTag, (link_id, tag_id)) is None:
+        session.add(ReadingLinkTag(link_id=link_id, tag_id=tag_id))
+
+
+def add_tag_to_link(
+    session: Session,
+    owner: User,
+    link_id: uuid.UUID,
+    *,
+    tag_id: uuid.UUID | None = None,
+    name: str | None = None,
+) -> Tag:
+    """Tag a link, in any state, with one of `owner`'s tags. Idempotent.
+
+    Exactly one of `tag_id` (an existing tag) or `name` (found or created on
+    the fly) must be given.
+
+    Raises:
+        ValueError: If both or neither are given.
+        LinkNotFoundError: If the link is missing or someone else's.
+        TagNotFoundError: If `tag_id` is not one of `owner`'s tags.
+        InvalidTagNameError: If `name` is invalid.
+    """
+    if (tag_id is None) == (name is None):
+        msg = "Exactly one of tag_id or name must be given"
+        raise ValueError(msg)
+    link = get_link(session, owner, link_id)
+    if tag_id is not None:
+        tag = get_tag(session, owner, tag_id)
+    else:
+        assert name is not None
+        tag, _ = find_or_create_tag(session, owner, name)
+    _link_tag(session, link.id, tag.id)
+    session.flush()
+    return tag
+
+
+def remove_tag_from_link(
+    session: Session, owner: User, link_id: uuid.UUID, tag_id: uuid.UUID
+) -> None:
+    """Remove one of `owner`'s tags from a link. Idempotent; the tag stays.
+
+    Raises:
+        LinkNotFoundError: If the link is missing or someone else's.
+        TagNotFoundError: If `tag_id` is not one of `owner`'s tags.
+    """
+    link = get_link(session, owner, link_id)
+    get_tag(session, owner, tag_id)
+    row = session.get(ReadingLinkTag, (link.id, tag_id))
+    if row is not None:
+        session.delete(row)
+        session.flush()
 
 
 # --- Promotion ---
